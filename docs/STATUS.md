@@ -5,7 +5,7 @@ every substantial task. See `AGENTS.md` for the update protocol.
 
 ---
 
-## In Progress: security and redesign release — 2026-12-24
+## In Progress: security and redesign release candidate — 2026-12-24
 
 - Integrated security PR #22 into main-based `release/security-redesign-20261224`, keeping
   October native import/content-addressed snapshots and November secret scan changes.
@@ -14,19 +14,24 @@ every substantial task. See `AGENTS.md` for the update protocol.
 - Added grouped/bounded instance-local rate limiting, honest upstream session failure,
   production host-prefixed cookies, and explicit server acknowledgement before reporting
   sign-out. Native work remains intact; existing production users must sign in once.
-- Added source-level regression coverage; independent verification owns current test count
-  and browser workflow results. Live authenticated flows are not proven by mocked tests.
+- Verification passed: 34 Node tests and four browser workflow groups. Authenticated
+  GitHub workflow contracts use synthetic responses; these do not prove real-account
+  production operations. Native lifecycle and failure-state browser flows were exercised.
 - Restored the approved December 19 landing inside the existing app. Corrected Review
   and save to write only to the separate version, target the actual default branch,
   merge only the reviewed head, and preserve drafts through failed saves or concurrent edits.
 - Fixed GitHub text restore writing blank content; preserves historical text and BOM,
   rejects unsupported encodings/large-file responses, and accurately labels restore scope.
-- Current local verification: production build passes, full dependency audit (including
-  development tools) reports zero known vulnerabilities. Independent source review approved. Added pinned
-  CodeQL analysis and pinned CI actions; Node 24 matches production.
-- Next: complete independent/browser review, commit only reviewed changes, run remote
-  checks, merge and verify the deployment matches the reviewed commit. Do not describe
-  a source change as live until deployment evidence confirms it.
+- Current verification: production build passes; full dependency audit including development
+  tools reports zero known vulnerabilities after patching Vite to 6.4.6. Independent source
+  review approved. Pinned CodeQL analysis and pinned CI actions remain enabled; Node 24
+  matches production.
+- [PR #24](https://github.com/Naylahknee/yourkly/pull/24), head
+  `e738a5d4c08c3fd05dd04bdf51bce5e9c2658a38`, has a ready preview. Three initial CodeQL
+  findings were independently adjudicated as false positives with source and synthetic
+  test evidence in [CODEQL_REVIEW.md](CODEQL_REVIEW.md). This is not a merge or production claim.
+- Next: record the exact reviewed alert dispositions, pass hosted release checks, merge
+  and verify production serves the reviewed redesign and security behavior.
 - Remaining: distributed edge-rate protection is unverified (connected firewall access
   denied; no paid service authorized). Native device storage and broad OAuth repo scope
   are retained design limitations, not newly fixed features.
