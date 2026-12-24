@@ -4,6 +4,10 @@ This document records known security concerns in the current implementation, the
 mitigations, and the preferred future direction for each issue. It is updated as the
 security posture of the application changes.
 
+**Current source review: 2026-12-24.** PR #22 is incorporated into the release branch.
+Source verification does not establish deployment or authenticated production success;
+see STATUS for release gates. Earlier dated entries below are implementation history.
+
 **None of the issues documented here are claimed to be fixed unless explicitly marked as
 resolved with a date.**
 
@@ -25,14 +29,15 @@ access token in browser `localStorage` under the key `plainly_token`.
 localStorage.setItem('plainly_token', newToken)
 ```
 
-The token is subsequently read on every page load and passed directly to all GitHub API
+The token was subsequently read on every page load and passed directly to all GitHub API
 calls in `src/api/github.js` via the `Authorization: Bearer <token>` header.
 
 The token carries the `repo` scope, which grants full read and write access to all of
 the authenticated user's repositories — both public and private — including the ability
-to create, modify, and delete repositories and their contents.
+to create and modify repositories and their contents. Repository deletion separately
+requires GitHub's `delete_repo` scope.
 
-### Risks
+### Historical risks before the fix
 
 **Cross-Site Scripting (XSS):** `localStorage` is readable by any JavaScript executing
 on the page. A successful XSS attack — through a malicious dependency, a browser
@@ -45,10 +50,8 @@ Once set, it persists indefinitely across browser sessions and tabs until explic
 cleared. A stolen token remains valid until the user revokes it on GitHub or the OAuth
 App is deleted.
 
-**No server-side revocation:** Yourkly has no mechanism to invalidate or rotate the
-stored token. Signing out removes the item from `localStorage` in the current browser,
-but does not call GitHub's token-revocation endpoint. If the token was already copied,
-sign-out provides no protection.
+**No server-side revocation in the old version:** Signing out only removed the
+localStorage item. The current version revokes the GitHub grant server-side.
 
 ### Fix Applied
 
@@ -66,8 +69,8 @@ The following defenses remain important:
 - **Markdown sanitization (added 2025-07-11):** DOMPurify now sanitizes all
   Markdown-rendered HTML before insertion into the DOM, closing the most likely
   XSS vector available to a user's own content. See SEC-002.
-- **No third-party scripts:** The application loads no advertising, analytics, or
-  third-party tracking scripts that could harvest the token.
+- **Constrained scripts:** CSP permits same-origin scripts. Vercel Analytics is present
+  in `src/App.jsx`; there is no claim that the app has no analytics.
 - **No eval, no dynamic script injection:** The application does not use `eval()` or
   dynamically inject `<script>` tags, limiting the attack surface.
 - **Dependency count is low:** The number of runtime npm dependencies is small,
@@ -154,8 +157,10 @@ const authUrl = `https://github.com/login/oauth/authorize?client_id=${clientId}&
 ```
 
 The `repo` scope grants full access to all of a user's repositories (public and private),
-including settings, webhooks, deploy keys, and deletion. Yourkly only needs to read and
-write file contents and repository metadata for repositories it creates.
+including repository settings, webhooks and deploy keys within the user's permissions.
+GitHub separately requires `delete_repo` for deletion and other scopes for account SSH
+keys and email. Yourkly also supports existing/shared projects, issues, proposals and
+publication, not only repositories it creates.
 
 ### Preferred Future Direction
 
@@ -201,3 +206,91 @@ body: JSON.stringify({ name, auto_init: true, private: true })
 This matches the principle of least surprise: a user managing personal writing documents
 should not have those documents public by default. The user can change a project to
 public via the Project Settings modal in the Files page if they choose.
+
+---
+
+## SEC-005 — GitHub proxy relayed any request on the account or a repository
+
+**Status:** Resolved — 2026-11-17
+**Severity:** High
+
+### What was happening
+
+The proxy accepted any HTTP method under `/user` or `/repos/{owner}/{repo}`. A script
+running on the page could read its CSRF token and use otherwise unused repository
+endpoints, including deploy keys, webhooks and collaborators. Account SSH-key/email
+endpoints were also forwarded but require additional GitHub scopes. The proxy did not
+grant additional token scopes; the fix reduces reachable operations within those scopes.
+
+### Fix applied
+
+There is now an explicit method + path allowlist (`lib/githubAllowlist.js`, decision D-011), tested in `tests/github-allowlist.test.js`. Dot segments are refused, including percent-encoded ones, and so are backslashes and schemes. CSRF and OAuth `state` comparisons now use `crypto.timingSafeEqual`.
+
+The old blanket `..` check also rejected GitHub's `compare/base...head` URLs. Those comparisons are now allowed.
+
+---
+
+## SEC-006 — Smaller hardening (2026-11-17)
+
+- **Resolved:** DOMPurify bumped from 3.4.16 to 3.4.18 (GHSA-c6gr-qvv4-5v3f). `npm audit --omit=dev` reports 0 vulnerabilities.
+- **Resolved:** a `Strict-Transport-Security` header was added (2 years, includeSubDomains). `preload` was left out on purpose, because joining the browser preload list is hard to undo.
+- **Partly resolved:** the rate-limit key now uses Vercel's own client-IP headers and ignores query strings. The limiter is still per-instance memory, so production limits should move to Vercel Firewall rules (BUILD_PLAN S-4). **Open.**
+- **Added:** a CI workflow (build, tests, runtime dependency audit) and Dependabot.
+
+---
+
+## SEC-007 — Signed-in data stayed in the browser after sign-out
+
+**Status:** Partly resolved — 2026-11-17
+**Severity:** Medium
+
+Project memory, updates, the project list and unsaved drafts live in `localStorage`, so
+they survive sign-out. On a shared computer, the next person can see them.
+**Fix applied:** Account now offers to remove this data at sign-out (`src/utils/deviceData.js`).
+**Still open:** native projects are device-only by design (D-009) and stay unencrypted in
+the browser. Fixing that needs Yourkly accounts with cloud sync (BUILD_PLAN Phase 4).
+
+---
+
+## SEC-008 — Sessions had no idle timeout
+
+**Status:** Resolved — 2026-11-17
+**Severity:** Medium
+
+Sessions lasted a fixed 8 hours however long they sat unused.
+**Fix applied:**
+- `lib/session.js` records a last-active time (`seen`) in the sealed cookie and refuses a
+  session idle for more than 2 hours (`SESSION_IDLE_SECONDS`).
+- The proxy and `/api/session` call `touchSession`, which re-seals the cookie at most every
+  5 minutes. The token, CSRF value and 8-hour overall expiry are unchanged.
+- Sessions sealed before this change have no `seen`; they stay bounded by the 8-hour
+  expiry and gain `seen` on their next request.
+- `src/api/github.js` announces any 401, and `useAuth` sends the person to
+  `/?session_ended=1`, where Welcome explains what happened. A 30-second guard stops
+  redirect loops. Drafts stay in the browser.
+
+## SEC-009 — December release hardening
+
+**Implemented in source — 2026-12-24; production verification tracked in STATUS.**
+
+- Production OAuth and session cookies use `__Host-yourkly_oauth` and
+  `__Host-yourkly_session`, with Secure, HttpOnly, SameSite=Lax, Path=/ and no Domain.
+  Old production cookie names are intentionally not accepted. Existing users sign in
+  once after rollout; native projects and drafts are preserved.
+- Sign-out only clears client authentication state after a server cookie-clear
+  acknowledgement. Offline or rejected requests show a retry warning. Failed remote
+  grant revocation is distinguished from failure to clear the local cookie.
+- GitHub rate limits/outages return session-unavailable, not signed-out. The app offers
+  retry and keeps native projects accessible without claiming an authenticated session.
+- GitHub read/write budgets span all paths. Instance-local rate entries expire and are
+  capped. Local development trusts its socket peer; Vercel uses its platform IP headers.
+- Locked DOMPurify 3.5.2 and React Router 7.18.8 address current runtime advisories. The fresh
+  runtime audit reports zero known vulnerabilities, not a guarantee of no vulnerabilities.
+- Authentication endpoint responses carry Cache-Control: no-store, including failures.
+
+**Remaining dependencies and recommendations:** shared edge rate limiting is unverified
+because firewall access was denied and no paid rule was authorized. OAuth's broad repo
+scope, native device-only unencrypted storage and the absence of a device directory remain
+explicit design limitations. Optional key-ring rotation and old-session step-up checks
+require a designed workflow; rotating the current single session key already forces
+reauthentication. No cryptographic algorithm or OAuth architecture was replaced.

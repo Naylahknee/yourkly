@@ -49,6 +49,27 @@ test('session provider failure returns a noncacheable unavailable response', asy
   assert.equal(res.headers['Cache-Control'], 'no-store')
 })
 
+test('session provider errors do not invalidate a valid sign-in', async () => {
+  for (const status of [403, 429, 500, 503]) {
+    globalThis.fetch = async () => ({ status, ok: false })
+    const res = response()
+    await sessionHandler(request(), res)
+    assert.equal(res.statusCode, 503, `upstream ${status}`)
+    assert.deepEqual(res.body, { error: 'session_unavailable' })
+    assert.equal(res.headers['Set-Cookie'], undefined)
+  }
+})
+
+test('a revoked upstream token expires the browser authentication cookies', async () => {
+  globalThis.fetch = async () => ({ status: 401, ok: false })
+  const res = response()
+  await sessionHandler(request(), res)
+  assert.equal(res.statusCode, 401)
+  assert.deepEqual(res.body, { error: 'not_signed_in' })
+  assert.equal(res.headers['Set-Cookie'].length, 2)
+  assert.ok(res.headers['Set-Cookie'].every(cookie => cookie.includes('Max-Age=0')))
+})
+
 test('proxy provider failure returns a noncacheable unavailable response', async () => {
   globalThis.fetch = async (_url, options) => { assert.ok(options.signal); throw new DOMException('timed out', 'TimeoutError') }
   const res = response()
