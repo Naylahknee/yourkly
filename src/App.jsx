@@ -140,6 +140,19 @@ export default function App() {
     )
   }
 
+  const localOrPublicPage = /^\/(?:native(?:\/|$)|help(?:\/|$)|auth\/callback$|profile-preview$)/.test(window.location.pathname)
+  if (auth.sessionUnavailable && !localOrPublicPage) {
+    return (
+      <main className="loading-screen">
+        <BrandWordmark className="brand-wordmark--loading" />
+        <h1>We couldn't check your sign-in</h1>
+        <p role="alert">Yourkly or GitHub is temporarily unavailable. Your saved projects and local drafts have not been removed.</p>
+        <button type="button" className="pl-btn" onClick={() => window.location.reload()}>Try again</button>
+        <a href="/native/projects">Open projects kept on this computer</a>
+      </main>
+    )
+  }
+
   return (
     <BrowserRouter>
       <Routes>
